@@ -1,0 +1,276 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      modloader_tag:
+        description: "Optional StarRupture-Plugin-SDK tag to build against (example: release-2026.04.09-200640 or v1.28.1). Empty = latest published release"
+        required: false
+        default: ""
+        type: string
+      plugin_version:
+        description: "Plugin version suffix, a plain number the Mod Loader can compare (example: v0.1)"
+        required: true
+        type: string
+      draft:
+        description: Create the GitHub release as a draft
+        required: true
+        default: true
+        type: boolean
+      changelog:
+        description: Optional changelog to publish on Nexus Mods
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Resolve release metadata
+        id: meta
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          $sdkTag = ([string]'${{ inputs.modloader_tag }}').Trim()
+          if ([string]::IsNullOrWhiteSpace($sdkTag)) {
+            $release = gh api repos/AlienXAXS/StarRupture-Plugin-SDK/releases/latest | ConvertFrom-Json
+            $sdkTag = [string]$release.tag_name
+          }
+          if ([string]::IsNullOrWhiteSpace($sdkTag)) {
+            throw "Could not resolve a StarRupture-Plugin-SDK tag from modloader_tag or the latest published release."
+          }
+          if ($sdkTag.StartsWith("release-")) {
+            $coreVersion = $sdkTag.Substring("release-".Length)
+          } elseif ($sdkTag.StartsWith("v")) {
+            $coreVersion = $sdkTag
+          } else {
+            throw "Unsupported SDK tag format: '$sdkTag'. Expected 'release-...' or 'v...'."
+          }
+
+          $pluginVersion = [string]'${{ inputs.plugin_version }}'
+          if ($pluginVersion -notmatch '^v[0-9]+(\.[0-9]+)*$') {
+            throw "Invalid plugin_version '$pluginVersion'. Expected a plain number such as v0.1: the Mod Loader compares versions numerically."
+          }
+
+          $pluginTag = "ML-$coreVersion-$pluginVersion"
+          $matchingRefs = gh api "repos/$env:REPO/git/matching-refs/tags/$pluginTag" | ConvertFrom-Json
+          if ($matchingRefs.Count -gt 0) {
+            throw "Tag '$pluginTag' already exists in $env:REPO."
+          }
+
+          "SDK_TAG=$sdkTag" >> $env:GITHUB_OUTPUT
+          "PLUGIN_TAG=$pluginTag" >> $env:GITHUB_OUTPUT
+          "PLUGIN_VERSION=$pluginVersion" >> $env:GITHUB_OUTPUT
+
+      - name: Checkout MorePlayer_Plugin
+        uses: actions/checkout@v4
+        with:
+          path: plugin
+
+      - name: Checkout StarRupture-Plugin-SDK
+        uses: actions/checkout@v4
+        with:
+          repository: AlienXAXS/StarRupture-Plugin-SDK
+          ref: ${{ steps.meta.outputs.SDK_TAG }}
+          path: sdk
+          submodules: recursive
+
+      - name: Build plugin DLL
+        shell: pwsh
+        working-directory: plugin
+        run: |
+          $repoRoot = (Resolve-Path .).Path
+          $repoRootWithSlash = "$repoRoot\"
+          $sdkRoot = (Resolve-Path ..\sdk).Path
+          $sdkRootWithSlash = "$sdkRoot\"
+
+          function Find-MSBuild {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (Test-Path $vswhere) {
+              $found = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+              if ($found) { return $found.Trim() }
+            }
+            $fallbacks = @(
+              "${env:ProgramFiles}\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe",
+              "${env:ProgramFiles}\Microsoft Visual Studio\2022\Professional\MSBuild\Current\Bin\MSBuild.exe",
+              "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\MSBuild.exe",
+              "${env:ProgramFiles}\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
+            )
+            foreach ($candidate in $fallbacks) { if (Test-Path $candidate) { return $candidate } }
+            throw 'MSBuild.exe not found. Install Visual Studio 2022 or Build Tools with MSBuild.'
+          }
+
+          # The plugin is PLUGIN_MAP_MIGRATED: the Game-SDK headers only name the game build they come from.
+          $buildClFile = Join-Path $sdkRoot "StarRupture SDK\Server\build_cl.txt"
+          if (-not (Test-Path $buildClFile)) {
+            throw "This Plugin SDK has no 'StarRupture SDK\Server\build_cl.txt': pick an SDK release that ships it."
+          }
+
+          $msbuild = Find-MSBuild
+          Write-Host "Building MorePlayer_Plugin as Server Release|x64 with $msbuild"
+
+          & $msbuild "MorePlayer_Plugin.sln" `
+            /t:MorePlayer_Plugin `
+            /m `
+            /p:Configuration="Server Release" `
+            /p:Platform=x64 `
+            /p:PlatformToolset=v143 `
+            /p:SolutionDir="$repoRootWithSlash" `
+            /p:PluginSdkRootDir="$sdkRootWithSlash" `
+            /p:PostBuildEventUseInBuild=false `
+            /p:ModLoaderBuildTag="${{ steps.meta.outputs.PLUGIN_VERSION }}"
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package release assets
+        id: package
+        shell: pwsh
+        working-directory: plugin
+        run: |
+          $tag = "${{ steps.meta.outputs.PLUGIN_TAG }}"
+          # The loader compares plugin versions by number: the manifest and the DLL carry "v0.1",
+          # the tag (Nexus, zip, release title) keeps its ML-... form.
+          $pluginVersion = "${{ steps.meta.outputs.PLUGIN_VERSION }}"
+          $repoRoot = (Resolve-Path .).Path
+          $packageRoot = Join-Path $env:GITHUB_WORKSPACE "package"
+          $stageRoot = Join-Path $packageRoot "MorePlayer_Plugin-server"
+          $pluginsDir = Join-Path $stageRoot "Plugins"
+          $dllSource = Join-Path $repoRoot "build\Server Release\Plugins\MorePlayer_Plugin.dll"
+          $pdbSource = Join-Path $repoRoot "build\Server Release\Plugins\MorePlayer_Plugin.pdb"
+
+          if (Test-Path $packageRoot) { Remove-Item $packageRoot -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $pluginsDir | Out-Null
+
+          $sdkRoot = Join-Path $env:GITHUB_WORKSPACE "sdk"
+          $interfaceHeader = Get-ChildItem -Path $sdkRoot -Filter "plugin_interface.h" -Recurse |
+            Where-Object { $_.FullName -notlike "*StarRupture SDK*" } |
+            Select-Object -First 1
+          if (-not $interfaceHeader) { throw "Could not find plugin_interface.h in $sdkRoot." }
+          $interfaceContent = Get-Content $interfaceHeader.FullName -Raw
+          $minMatch = [regex]::Match($interfaceContent, '(?m)^\s*#\s*define\s+PLUGIN_INTERFACE_VERSION_MIN\s+(\d+)\b')
+          $maxMatch = [regex]::Match($interfaceContent, '(?m)^\s*#\s*define\s+PLUGIN_INTERFACE_VERSION_MAX\s+(\d+)\b')
+          if (-not $minMatch.Success -or -not $maxMatch.Success) {
+            throw "Could not parse PLUGIN_INTERFACE_VERSION_MIN/MAX from $($interfaceHeader.FullName)."
+          }
+
+          $dllAssetName = "MorePlayer_Plugin-Server.dll"
+          $dllAssetPath = Join-Path $env:GITHUB_WORKSPACE $dllAssetName
+          $manifestPath = Join-Path $env:GITHUB_WORKSPACE "MorePlayer_Plugin-server-manifest.json"
+
+          # Update sidecar: next to the DLL, it makes the Mod Loader look for a newer version at startup.
+          $sidecar = [ordered]@{
+            manifest_url = "https://github.com/${{ github.repository }}/releases/latest/download/MorePlayer_Plugin-server-manifest.json"
+          }
+          $sidecar | ConvertTo-Json -Depth 1 | Out-File (Join-Path $pluginsDir "MorePlayer_Plugin.json") -Encoding utf8NoBOM
+
+          Copy-Item $dllSource (Join-Path $pluginsDir "MorePlayer_Plugin.dll") -Force
+          Copy-Item $dllSource $dllAssetPath -Force
+          if (Test-Path $pdbSource) { Copy-Item $pdbSource (Join-Path $pluginsDir "MorePlayer_Plugin.pdb") -Force }
+
+          $manifest = [ordered]@{
+            plugin_name = "MorePlayer_Plugin"
+            version = $pluginVersion
+            interface_version_min = [int]$minMatch.Groups[1].Value
+            interface_version_max = [int]$maxMatch.Groups[1].Value
+            download_url = "https://github.com/${{ github.repository }}/releases/download/$tag/$dllAssetName"
+            download_sha256 = (Get-FileHash $dllAssetPath -Algorithm SHA256).Hash.ToLower()
+          }
+          $manifest | ConvertTo-Json -Depth 1 | Out-File $manifestPath -Encoding utf8NoBOM
+
+          Copy-Item "README.md", "LICENSE" $stageRoot -Force
+
+          $zipPath = Join-Path $env:GITHUB_WORKSPACE "MorePlayer_Plugin-$tag-server.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path "$stageRoot\*" -DestinationPath $zipPath
+
+          "ZIP_PATH=$zipPath" >> $env:GITHUB_OUTPUT
+          "DLL_PATH=$dllAssetPath" >> $env:GITHUB_OUTPUT
+          "MANIFEST_PATH=$manifestPath" >> $env:GITHUB_OUTPUT
+
+      - name: Validate Nexus Mods configuration
+        id: nexus_config
+        if: ${{ inputs.draft == false }}
+        shell: pwsh
+        env:
+          NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          NEXUSMODS_FILE_ID: ${{ secrets.NEXUSMODS_FILE_ID }}
+          NEXUSMODS_MOD_ID: ${{ vars.NEXUSMODS_MOD_ID }}
+          NEXUSMODS_CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:NEXUSMODS_API_KEY) -or [string]::IsNullOrWhiteSpace($env:NEXUSMODS_FILE_ID)) {
+            Write-Host 'Nexus Mods upload is disabled (NEXUSMODS_API_KEY or NEXUSMODS_FILE_ID is not set).'
+            exit 0
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:NEXUSMODS_CHANGELOG) -and
+              [string]::IsNullOrWhiteSpace($env:NEXUSMODS_MOD_ID)) {
+            throw 'NEXUSMODS_MOD_ID is required when the changelog input is set.'
+          }
+          "UPLOAD=true" >> $env:GITHUB_OUTPUT
+          Write-Host 'Nexus Mods upload is enabled.'
+
+      - name: Upload server package to Nexus Mods
+        id: nexus
+        if: ${{ inputs.draft == false && steps.nexus_config.outputs.UPLOAD == 'true' }}
+        uses: Nexus-Mods/upload-action@v1.0.0-beta.10
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ secrets.NEXUSMODS_FILE_ID }}
+          filename: ${{ steps.package.outputs.ZIP_PATH }}
+          version: ${{ steps.meta.outputs.PLUGIN_TAG }}
+          display_name: MorePlayer_Plugin ${{ steps.meta.outputs.PLUGIN_TAG }} - Dedicated server
+          description: Dedicated server package for MorePlayer_Plugin ${{ steps.meta.outputs.PLUGIN_TAG }}
+          category: main
+          archive_existing_version: true
+          primary_mod_manager_download: true
+          allow_mod_manager_download: true
+          show_requirements_pop_up: true
+          update_mod_version: true
+          mod_id: ${{ vars.NEXUSMODS_MOD_ID }}
+          changelog: ${{ inputs.changelog }}
+
+      - name: Create GitHub release
+        if: ${{ success() }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.PLUGIN_TAG }}"
+          $notes = @"
+          Built from StarRupture-Plugin-SDK release: ${{ steps.meta.outputs.SDK_TAG }}
+          Plugin version: ${{ steps.meta.outputs.PLUGIN_VERSION }}
+          Dedicated server only: copy the Plugins folder of the archive into the server's ModLoader/Plugins folder.
+          "@
+
+          $args = @(
+            'release', 'create', $tag,
+            "${{ steps.package.outputs.ZIP_PATH }}",
+            "${{ steps.package.outputs.DLL_PATH }}",
+            "${{ steps.package.outputs.MANIFEST_PATH }}",
+            '--repo', '${{ github.repository }}',
+            # Tag the commit that was built, not the tip of the default branch.
+            '--target', '${{ github.sha }}',
+            '--title', "MorePlayer_Plugin $tag",
+            '--notes', $notes
+          )
+          if ('${{ inputs.draft }}' -eq 'true') { $args += '--draft' }
+          gh @args
+
+      - name: Publish summary
+        if: ${{ success() }}
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "# Release created"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('- Plugin SDK release: `{0}`' -f '${{ steps.meta.outputs.SDK_TAG }}')
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('- Plugin tag: `{0}`' -f '${{ steps.meta.outputs.PLUGIN_TAG }}')
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('- Draft: `{0}`' -f '${{ inputs.draft }}')
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('- Server zip: `{0}`' -f '${{ steps.package.outputs.ZIP_PATH }}')
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('- DLL auto-update asset: `{0}`' -f '${{ steps.package.outputs.DLL_PATH }}')
+          if ('${{ inputs.draft }}' -eq 'true') {
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '- Nexus Mods upload: skipped because this GitHub release is a draft.'
+          }

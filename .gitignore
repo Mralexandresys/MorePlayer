@@ -1,0 +1,9 @@
+build/
+*.log
+*.vcxproj.user
+.vs/
+*.dll
+*.pdb
+
+# Local checkout of AlienXAXS/StarRupture-Plugin-SDK (with its Game SDK submodule), not tracked
+StarRupture-Plugin-SDK/

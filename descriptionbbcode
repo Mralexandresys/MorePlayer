@@ -1,0 +1,48 @@
+[center][size=6][b]MorePlayer[/b][/size]
+[size=4]More than 4 players on a StarRupture dedicated server[/size]
+
+Raises the game's limit of 4 players (8 by default, up to 16) and makes the 5th player and beyond fully playable: own character, skin, movement and weapon.
+
+[size=3][b]Requires [url=https://www.nexusmods.com/starrupture/mods/89]AlienX's Mod Loader[/url] 1.28.1 or newer, on the server only[/b][/size]
+Dedicated server only - nothing to install for players - never touches your save[/center]
+
+[line]
+
+[size=4][b]What it does[/b][/size]
+[list]
+[*]Accepts connections beyond 4 players (configurable [b]MaxPlayers[/b], 4 to 16)[/*]
+[*]Stops the server crash that happened when a 5th player joined[/*]
+[*]Gives every new player a real profession, so the 5th player has a skin, is seen by the others and can use their weapon[/*]
+[*]Lets the profession menu accept a profession already taken, for every player, with or without the Mod Loader[/*]
+[*]Raises the engine and session limits to the same number[/*]
+[/list]
+
+[b]Good to know[/b]
+[list]
+[*]Several players can share a profession, including the first four: the game's one-player-per-profession rule is gone while the mod is active[/*]
+[*]Tested with 5 players on game build CL 131596. 6 to 16 players are untested[/*]
+[*]Menus and team indicators may still assume 4 players: they are Blueprint code that cannot be inspected[/*]
+[*]Another mod that adds a fake player (keep-alive mods) takes one slot[/*]
+[/list]
+
+[size=4][b]Installation[/b][/size]
+[list=1]
+[*]Copy the content of the archive's [b]Plugins/[/b] folder into [b]StarRupture/Binaries/Win64/ModLoader/Plugins/[/b] on the server[/*]
+[*]Restart the server (the patches are applied at start)[/*]
+[*]Look for [b]MorePlayer active, MaxPlayers=8[/b] in modloader.log[/*]
+[/list]
+Keep [b]MorePlayer_Plugin.json[/b] next to the DLL: the Mod Loader then updates the mod by itself.
+
+[size=4][b]Configuration[/b][/size]
+[code]
+[General]
+Enabled=true
+MaxPlayers=8
+[/code]
+File: ModLoader/Plugins/config/MorePlayer_Plugin.ini
+
+[size=4][b]After a game update[/b][/size]
+The game values are requested from the Mod Loader by name, so the mod follows updates as long as the Mod Loader covers the new build. Three small code checks are located by byte pattern; if one stops matching, the mod logs it and skips only that patch. Post the MorePlayer lines of modloader.log if a new player has no skin or cannot pick a profession.
+
+[size=4][b]Source[/b][/size]
+MIT license. Built on AlienX's StarRupture Mod Loader and Plugin SDK.
