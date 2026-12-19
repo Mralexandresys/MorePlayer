@@ -223,7 +223,7 @@ jobs:
           file_id: ${{ secrets.NEXUSMODS_FILE_ID }}
           filename: ${{ steps.package.outputs.ZIP_PATH }}
           version: ${{ steps.meta.outputs.PLUGIN_TAG }}
-          display_name: MorePlayer_Plugin ${{ steps.meta.outputs.PLUGIN_TAG }} - Dedicated server
+          display_name: MorePlayer_Plugin ${{ steps.meta.outputs.PLUGIN_TAG }} - Server
           description: Dedicated server package for MorePlayer_Plugin ${{ steps.meta.outputs.PLUGIN_TAG }}
           category: main
           archive_existing_version: true
