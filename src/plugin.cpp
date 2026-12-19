@@ -13,6 +13,11 @@
 static IPluginSelf* g_self = nullptr;
 IPluginSelf* GetSelf() { return g_self; }
 
+// Older SDK releases (the CI builds against the latest one) do not define PLUGIN_DECLARED_INTERFACE.
+#ifndef PLUGIN_DECLARED_INTERFACE
+#define PLUGIN_DECLARED_INTERFACE PLUGIN_INTERFACE_VERSION
+#endif
+
 #ifndef MODLOADER_BUILD_TAG
 #define MODLOADER_BUILD_TAG "dev"
 #endif
